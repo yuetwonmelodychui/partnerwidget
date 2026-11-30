@@ -164,6 +164,7 @@ async function runMenu() {
     ["😀  Set my mood", setMood],
     ["💌  Send i miss you", sendMiss],
     [`🦄  Give ${NAMES[PARTNER]} unicorn points`, givePoints],
+    ["🎯  Goals", showGoals],
     ["🏆  Point history", showPointHistory],
     ["😤  Set mad about…", setMad],
     ["🧹  Clear mad", clearMad],
@@ -238,13 +239,16 @@ async function givePoints() {
   if (ok !== 0) return;
   const reason = why.textFieldValue(0) || "";
 
-  const cur = await getRow(PARTNER, "points");
-  const now = new Date().toISOString();
-  await patchRow(PARTNER, {
-    points: (cur.points || 0) + amount, point_reason: reason, point_at: now, updated_at: now,
-  });
-  await logPoint(WHO, PARTNER, amount, reason); // add to the shared history
+  await addPoints(PARTNER, amount, reason);
   await done(`+${amount} sent 🦄`);
+}
+
+// Add points to someone + record it in the shared history.
+async function addPoints(to, amount, reason) {
+  const cur = await getRow(to, "points");
+  const now = new Date().toISOString();
+  await patchRow(to, { points: (cur.points || 0) + amount, point_reason: reason, point_at: now, updated_at: now });
+  await logPoint(WHO, to, amount, reason);
 }
 
 // Show the full shared point history (both phones read the same log).
@@ -296,6 +300,98 @@ async function resetPoints() {
   await patchRow("a", { points: 0, point_reason: "", point_at: null, updated_at: now });
   await patchRow("b", { points: 0, point_reason: "", point_at: null, updated_at: now });
   await done("Points reset to 0 – 0");
+}
+
+// ---- Goals ------------------------------------------------------------------
+// You set a goal for your partner → they mark it done → you approve → they get
+// the points. Table: goals (see goals.sql).
+async function goalsReq(query, method, body) {
+  const req = new Request(`${SUPABASE_URL}/rest/v1/goals${query}`);
+  req.headers = Object.assign({}, HEADERS, { "Content-Type": "application/json", Prefer: "return=minimal" });
+  if (method) req.method = method;
+  if (body) req.body = JSON.stringify(body);
+  return req;
+}
+async function loadGoals() {
+  try {
+    const req = await goalsReq("?status=neq.approved&select=*&order=created_at.asc");
+    const rows = await req.loadJSON();
+    return Array.isArray(rows) ? rows : null;
+  } catch (e) { return null; }
+}
+async function updateGoal(id, body) { await (await goalsReq(`?id=eq.${id}`, "PATCH", body)).load(); }
+
+async function choose(title, message, labels) {
+  const a = new Alert();
+  a.title = title;
+  if (message) a.message = message;
+  labels.forEach((l) => a.addAction(l));
+  a.addCancelAction("Back");
+  return a.presentSheet();
+}
+
+async function showGoals() {
+  const goals = await loadGoals();
+  if (!goals) return done("Couldn't load goals. (Has goals.sql been run in Supabase?)");
+  const mine = goals.filter((g) => g.for_key === WHO);          // I have to do these
+  const theirs = goals.filter((g) => g.from_key === WHO);       // I set these
+  const toApprove = theirs.filter((g) => g.status === "done");
+
+  const items = [[`➕  New goal for ${NAMES[PARTNER]}`, newGoal]];
+  for (const g of toApprove) items.push([`👀  Approve: ${g.title} (+${g.points})`, () => reviewGoal(g)]);
+  for (const g of mine) {
+    const tag = g.status === "done" ? "⏳ waiting for approval" : `+${g.points}`;
+    items.push([`🎯  ${g.title} · ${tag}`, () => myGoal(g)]);
+  }
+  for (const g of theirs.filter((g) => g.status === "open")) {
+    items.push([`📝  ${NAMES[PARTNER]}: ${g.title} (+${g.points})`, () => theirOpenGoal(g)]);
+  }
+  const msg = `🎯 = your goals · 📝 = goals you set for ${NAMES[PARTNER]}` +
+    (mine.length || theirs.length ? "" : "\nNo goals yet.");
+  const i = await choose("🎯 Goals", msg, items.map((x) => x[0]));
+  if (i >= 0) return items[i][1]();
+}
+
+async function newGoal() {
+  const a = new Alert();
+  a.title = `New goal for ${NAMES[PARTNER]}`;
+  a.addTextField("e.g. drink 8 glasses of water", "");
+  a.addAction("Next");
+  a.addCancelAction("Cancel");
+  if ((await a.present()) !== 0) return;
+  const title = (a.textFieldValue(0) || "").trim();
+  if (!title) return;
+  const i = await choose("Worth how many points?", title, POINT_VALUES.map((v) => `+${v}`));
+  if (i < 0) return;
+  await (await goalsReq("", "POST", { from_key: WHO, for_key: PARTNER, title, points: POINT_VALUES[i] })).load();
+  await done(`Goal set for ${NAMES[PARTNER]} 🎯`);
+}
+
+async function myGoal(g) {
+  if (g.status === "done") return done(`Waiting for ${NAMES[PARTNER]} to approve “${g.title}”`);
+  const i = await choose(g.title, `+${g.points} when ${NAMES[PARTNER]} approves`, ["✅  I did it!"]);
+  if (i !== 0) return;
+  await updateGoal(g.id, { status: "done", done_at: new Date().toISOString() });
+  await done(`Sent to ${NAMES[PARTNER]} for approval ✅`);
+}
+
+async function reviewGoal(g) {
+  const i = await choose(`${NAMES[PARTNER]} says they did it`, g.title, [`🦄  Approve (+${g.points})`, "🙅  Not yet"]);
+  if (i === 0) {
+    await updateGoal(g.id, { status: "approved", approved_at: new Date().toISOString() });
+    await addPoints(PARTNER, g.points, `🎯 ${g.title}`);
+    await done(`+${g.points} sent 🦄`);
+  } else if (i === 1) {
+    await updateGoal(g.id, { status: "open", done_at: null });
+    await done("Sent back as not done yet");
+  }
+}
+
+async function theirOpenGoal(g) {
+  const i = await choose(g.title, `Goal for ${NAMES[PARTNER]} · +${g.points}`, ["🗑  Delete this goal"]);
+  if (i !== 0) return;
+  await (await goalsReq(`?id=eq.${g.id}`, "DELETE")).load();
+  await done("Goal deleted");
 }
 
 async function setMad() {
@@ -358,9 +454,9 @@ async function buildWidget(who = WHO, sample) {
   w.backgroundColor = new Color("#000000");
   w.setPadding(12, 13, 12, 13);
 
-  let partner = {}, me = {}, photo = null;
-  try { [partner, me, photo] = await Promise.all([getRow(partnerKey), getRow(who), loadPhoto()]); } catch (e) {}
-  if (who === WHO && sample == null) fetched = { partner: Object.assign({}, partner), me: Object.assign({}, me) };
+  let partner = {}, me = {}, photo = null, goals = null;
+  try { [partner, me, photo, goals] = await Promise.all([getRow(partnerKey), getRow(who), loadPhoto(), loadGoals()]); } catch (e) {}
+  if (who === WHO && sample == null) fetched = { partner: Object.assign({}, partner), me: Object.assign({}, me), goals };
 
   // Fit-test mode: drop the same sample text into all three free-text lines
   // (💌 note, 😤 mad, 🦄 point) with fresh timestamps so they all show at once.
@@ -416,9 +512,13 @@ async function buildWidget(who = WHO, sample) {
   // Points tally.
   const mePts = (me.points != null ? me.points : 0);
   const partnerPts = (partner.points != null ? partner.points : 0);
-  const tally = who === "a"
+  let tally = who === "a"
     ? `🦄 ${NAMES.a} ${mePts} · ${NAMES.b} ${partnerPts}`
     : `🦄 ${NAMES.a} ${partnerPts} · ${NAMES.b} ${mePts}`;
+  // 🎯 count = goals you still have to do + goals waiting for your approval.
+  const goalCount = (goals || []).filter((g) =>
+    (g.for_key === who && g.status === "open") || (g.from_key === who && g.status === "done")).length;
+  if (goalCount) tally += ` · 🎯${goalCount}`;
   line(w, tally, 10, 0.85, true);
 
   return w;
@@ -456,6 +556,7 @@ async function testNotifications() {
   FileManager.local().writeString(SEEN_FILE, JSON.stringify({
     mood: "", thinking_at: "2000-01-01T00:00:00Z", mad_at: "2000-01-01T00:00:00Z",
     my_points: (fetched.me.points || 0) - 1, point_at: "2000-01-01T00:00:00Z",
+    goals_for_me: [], goals_done: [],
   }));
   notifyDelay = 5;
   await checkForNews();
@@ -470,7 +571,13 @@ async function checkForNews() {
   const now = {
     mood: p.mood_emoji || "", thinking_at: p.thinking_at || null, mad_at: p.mad_at || null,
     my_points: me.points || 0, point_at: me.point_at || null,
+    goals_for_me: seen && seen.goals_for_me, goals_done: seen && seen.goals_done,
   };
+  const goals = fetched.goals;
+  if (goals) { // null = goals didn't load; keep what we remembered
+    now.goals_for_me = goals.filter((g) => g.for_key === WHO).map((g) => g.id);
+    now.goals_done = goals.filter((g) => g.from_key === WHO && g.status === "done").map((g) => g.id);
+  }
   FileManager.local().writeString(SEEN_FILE, JSON.stringify(now));
   if (!seen) return; // first run: just remember, don't notify about old stuff
 
@@ -480,6 +587,17 @@ async function checkForNews() {
   if (newer(now.mad_at, seen.mad_at) && p.mad_reason) await notify(`${who} is mad 😤`, p.mad_reason);
   if (now.my_points > seen.my_points && newer(now.point_at, seen.point_at)) {
     await notify(`${who} gave you +${now.my_points - seen.my_points} 🦄`, me.point_reason || "unicorn points!");
+  }
+  // Goals (skipped the first time, when there's nothing remembered to compare to).
+  if (goals && Array.isArray(seen.goals_for_me)) {
+    for (const g of goals.filter((g) => g.for_key === WHO && !seen.goals_for_me.includes(g.id))) {
+      await notify(`${who} set you a goal 🎯`, `${g.title} (+${g.points})`);
+    }
+  }
+  if (goals && Array.isArray(seen.goals_done)) {
+    for (const g of goals.filter((g) => g.from_key === WHO && g.status === "done" && !seen.goals_done.includes(g.id))) {
+      await notify(`${who} did a goal ✅`, `${g.title} · open Goals to approve`);
+    }
   }
 }
 
