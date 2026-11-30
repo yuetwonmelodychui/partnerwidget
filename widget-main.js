@@ -361,10 +361,27 @@ async function newGoal() {
   if ((await a.present()) !== 0) return;
   const title = (a.textFieldValue(0) || "").trim();
   if (!title) return;
-  const i = await choose("Worth how many points?", title, POINT_VALUES.map((v) => `+${v}`));
+  const i = await choose("Worth how many points?", title, POINT_VALUES.map((v) => `+${v}`).concat(["✏️  Custom amount…"]));
   if (i < 0) return;
-  await (await goalsReq("", "POST", { from_key: WHO, for_key: PARTNER, title, points: POINT_VALUES[i] })).load();
+  const points = i < POINT_VALUES.length ? POINT_VALUES[i] : await askNumber("How many points?", title);
+  if (!points) return;
+  await (await goalsReq("", "POST", { from_key: WHO, for_key: PARTNER, title, points })).load();
   await done(`Goal set for ${NAMES[PARTNER]} 🎯`);
+}
+
+// Ask for a whole number above 0 (number keypad). Returns null if cancelled.
+async function askNumber(title, message) {
+  const a = new Alert();
+  a.title = title;
+  if (message) a.message = message;
+  const f = a.addTextField("e.g. 7", "");
+  if (f && f.setNumberPadKeyboard) f.setNumberPadKeyboard();
+  a.addAction("OK");
+  a.addCancelAction("Cancel");
+  if ((await a.present()) !== 0) return null;
+  const n = parseInt(a.textFieldValue(0), 10);
+  if (!(n > 0)) { await done("Please type a number above 0"); return null; }
+  return n;
 }
 
 async function myGoal(g) {
