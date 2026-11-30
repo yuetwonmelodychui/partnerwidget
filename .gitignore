@@ -11,3 +11,4 @@ widget_safally.js
 config.sql
 supabase_all.sql
 app.js
+loader_safally.js
