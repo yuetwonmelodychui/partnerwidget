@@ -1,0 +1,13 @@
+.DS_Store
+.claude/
+
+# Contain the Supabase key — stay on this Mac only
+loader.js
+widget.js
+widget_melly.js
+widget_safally.js
+
+# Contain class rooms/times — keep out of the public repo
+config.sql
+supabase_all.sql
+app.js
