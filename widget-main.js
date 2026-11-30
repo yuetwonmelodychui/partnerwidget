@@ -172,6 +172,7 @@ async function runMenu() {
     actions.push(["👁  Test how text fits", testFit]);
     actions.push([`👀  See what ${NAMES[PARTNER]} sees`, seePartnerView]);
     actions.push(["♻️  Reset unicorn points", resetPoints]);
+    actions.push(["🧪  Test notifications", testNotifications]);
   }
 
   actions.forEach(([label]) => menu.addAction(label));
@@ -437,12 +438,29 @@ function loadSeen() {
 }
 function newer(a, b) { return a && (!b || new Date(a) > new Date(b)); }
 
+let notifyDelay = 0; // seconds; the test button uses a delay so you can leave the app
 async function notify(title, body) {
   const n = new Notification();
   n.title = title;
   n.body = body;
   n.openURL = URLScheme.forRunningScript(); // tap → opens the Us menu
+  if (notifyDelay) n.setTriggerDate(new Date(Date.now() + notifyDelay * 1000));
   await n.schedule();
+}
+
+// Pretend this phone has never seen your partner's latest stuff, then run the
+// real check. Sends notifications for what's there now. Nothing in the database changes.
+async function testNotifications() {
+  await buildWidget();
+  if (!fetched || !fetched.partner.key) return done("Couldn't load data — check internet");
+  FileManager.local().writeString(SEEN_FILE, JSON.stringify({
+    mood: "", thinking_at: "2000-01-01T00:00:00Z", mad_at: "2000-01-01T00:00:00Z",
+    my_points: (fetched.me.points || 0) - 1, point_at: "2000-01-01T00:00:00Z",
+  }));
+  notifyDelay = 5;
+  await checkForNews();
+  notifyDelay = 0;
+  await done("Tap OK, then go to your home screen. Notifications arrive in about 5 seconds.");
 }
 
 async function checkForNews() {
