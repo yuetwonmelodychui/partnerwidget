@@ -359,6 +359,7 @@ async function buildWidget(who = WHO, sample) {
 
   let partner = {}, me = {}, photo = null;
   try { [partner, me, photo] = await Promise.all([getRow(partnerKey), getRow(who), loadPhoto()]); } catch (e) {}
+  if (who === WHO && sample == null) fetched = { partner: Object.assign({}, partner), me: Object.assign({}, me) };
 
   // Fit-test mode: drop the same sample text into all three free-text lines
   // (💌 note, 😤 mad, 🦄 point) with fresh timestamps so they all show at once.
@@ -423,6 +424,48 @@ async function buildWidget(who = WHO, sample) {
 }
 
 // ============================================================================
+//  NOTIFICATIONS — on each widget refresh, compare with what we saw last time
+//  and send an iPhone notification for anything new from your partner.
+//  (Only as often as iOS refreshes the widget: ~15–60 min, sometimes longer.)
+// ============================================================================
+let fetched = null; // rows from the last buildWidget() for this phone
+const SEEN_FILE = FileManager.local().joinPath(FileManager.local().documentsDirectory(), "us-seen.json");
+
+function loadSeen() {
+  const fm = FileManager.local();
+  try { return fm.fileExists(SEEN_FILE) ? JSON.parse(fm.readString(SEEN_FILE)) : null; } catch (e) { return null; }
+}
+function newer(a, b) { return a && (!b || new Date(a) > new Date(b)); }
+
+async function notify(title, body) {
+  const n = new Notification();
+  n.title = title;
+  n.body = body;
+  n.openURL = URLScheme.forRunningScript(); // tap → opens the Us menu
+  await n.schedule();
+}
+
+async function checkForNews() {
+  if (!fetched || !fetched.partner.key) return; // fetch failed — try next time
+  const p = fetched.partner, me = fetched.me;
+  const seen = loadSeen();
+  const now = {
+    mood: p.mood_emoji || "", thinking_at: p.thinking_at || null, mad_at: p.mad_at || null,
+    my_points: me.points || 0, point_at: me.point_at || null,
+  };
+  FileManager.local().writeString(SEEN_FILE, JSON.stringify(now));
+  if (!seen) return; // first run: just remember, don't notify about old stuff
+
+  const who = NAMES[PARTNER];
+  if (now.mood !== seen.mood && now.mood && now.mood !== NO_MOOD) await notify(who, `mood: ${now.mood}`);
+  if (newer(now.thinking_at, seen.thinking_at) && p.ping_kind) await notify(`${who} 💌`, p.ping_kind);
+  if (newer(now.mad_at, seen.mad_at) && p.mad_reason) await notify(`${who} is mad 😤`, p.mad_reason);
+  if (now.my_points > seen.my_points && newer(now.point_at, seen.point_at)) {
+    await notify(`${who} gave you +${now.my_points - seen.my_points} 🦄`, me.point_reason || "unicorn points!");
+  }
+}
+
+// ============================================================================
 //  ENTRY POINT
 // ============================================================================
 await loadConfig(); // fetch shared lists from Supabase (falls back to the values above)
@@ -430,6 +473,7 @@ await loadSchedules(); // use easy-to-edit schedule rows when the table exists
 
 if (config.runsInWidget) {
   const w = await buildWidget();
+  try { await checkForNews(); } catch (e) { /* never break the widget over a notification */ }
   Script.setWidget(w);
 } else {
   // Tapped / run in app → show the update menu.
