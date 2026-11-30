@@ -225,10 +225,12 @@ async function givePoints() {
   const pick = new Alert();
   pick.title = `Give ${NAMES[PARTNER]} points`;
   POINT_VALUES.forEach((v) => pick.addAction(`+${v}`));
+  pick.addAction("✏️  Custom amount…");
   pick.addCancelAction("Cancel");
   const i = await pick.presentSheet();
   if (i < 0) return;
-  const amount = POINT_VALUES[i];
+  const amount = i < POINT_VALUES.length ? POINT_VALUES[i] : await askNumber("How many points?", `For ${NAMES[PARTNER]}`);
+  if (!amount) return;
 
   const why = new Alert();
   why.title = `+${amount} to ${NAMES[PARTNER]}`;
